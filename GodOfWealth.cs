@@ -199,4 +199,44 @@ namespace GodOfWealthPlugin
             else if (s.EndsWith("o")) s = s[..^1];
             else if (s.EndsWith("c")) { mult = 1; s = s[..^1]; }
             bool ok = long.TryParse(s, out long n) && n > 0 && n <= 10_000_000;
-        
+            c = ok ? n * mult : 0;
+            return ok;
+        }
+
+        bool Cobrar(TSPlayer p, long costo)
+        {
+            if (!Main.ServerSideCharacter) { p.SendErrorMessage("Gastar monedas requiere SSC activado."); return false; }
+            var inv = p.TPlayer.inventory;
+            long total = inv.Take(54).Sum(i => Valor(i));
+            if (total < costo) { p.SendErrorMessage($"Necesitas {Formato(costo)} en el inventario."); return false; }
+
+            var libres = new List<int>();
+            for (int i = 0; i < 54; i++)
+                if (Valor(inv[i]) > 0) { inv[i].TurnToAir(); libres.Add(i); }
+            for (int i = 50; i < 54; i++)
+                if (inv[i].IsAir && !libres.Contains(i)) libres.Add(i);
+            var orden = libres.OrderByDescending(i => i >= 50).ToList();
+
+            long resto = total - costo;
+            int k = 0;
+            foreach (var m in Monedas)
+                while (resto >= m.Valor && k < orden.Count)
+                {
+                    int n = (int)Math.Min(resto / m.Valor, m.Id == 74 ? 9999 : 99);
+                    inv[orden[k]].SetDefaults(m.Id);
+                    inv[orden[k]].stack = n;
+                    k++;
+                    resto -= n * m.Valor;
+                }
+            foreach (int i in orden) p.SendData(PacketTypes.PlayerSlot, "", p.Index, i);
+            if (resto > 0) Abonar(p.Account.Name, resto);
+            return true;
+        }
+
+        static void DarMonedas(TSPlayer p, long c)
+        {
+            foreach (var m in Monedas)
+                while (c >= m.Valor)
+                {
+                    int n = (int)Math.Min(c / m.Valor, m.Id == 74 ? 9999 : 99);
+                    p.GiveItem
