@@ -1,0 +1,109 @@
+{
+  "Permiso": "Godofwealth",
+  "NivelesPorPermiso": false,
+  "ContarBancos": true,
+  "AlertaAuditoria": 50000000,
+  "InteresPorHora": 5.0,
+  "MetaDonaciones": 5000000,
+  "Niveles": [
+    {
+      "Nombre": "Bronce",
+      "Minimo": 10000,
+      "BonusMonedas": 5,
+      "Buffs": [
+        11
+      ]
+    },
+    {
+      "Nombre": "Plata",
+      "Minimo": 100000,
+      "BonusMonedas": 10,
+      "Buffs": [
+        11,
+        5,
+        3
+      ]
+    },
+    {
+      "Nombre": "Oro",
+      "Minimo": 1000000,
+      "BonusMonedas": 15,
+      "Buffs": [
+        11,
+        5,
+        3,
+        2,
+        104
+      ]
+    },
+    {
+      "Nombre": "Platino",
+      "Minimo": 10000000,
+      "BonusMonedas": 25,
+      "Buffs": [
+        11,
+        5,
+        3,
+        2,
+        104,
+        114,
+        113,
+        117
+      ]
+    },
+    {
+      "Nombre": "Diamante",
+      "Minimo": 100000000,
+      "BonusMonedas": 40,
+      "Buffs": [
+        11,
+        5,
+        3,
+        2,
+        104,
+        114,
+        113,
+        117,
+        115,
+        111,
+        9,
+        105
+      ]
+    }
+  ],
+  "Costos": {
+    "comida": 20000,
+    "vida": 50000,
+    "subasta": 100000,
+    "lluvia": 50000,
+    "midas": 100000,
+    "impuesto": 200000,
+    "golem": 500000,
+    "decreto": 1000000,
+    "invasion": 5000000
+  },
+  "EnfriamientoSegundos": {
+    "comida": 10,
+    "vida": 30,
+    "subasta": 30,
+    "lluvia": 30,
+    "midas": 120,
+    "impuesto": 120,
+    "golem": 60,
+    "decreto": 600,
+    "invasion": 1800
+  },
+  "BuffsSubasta": [
+    5,
+    2,
+    3,
+    117,
+    115,
+    114,
+    113,
+    104,
+    9,
+    111,
+    257
+  ]
+}
