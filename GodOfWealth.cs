@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
+using Microsoft.Data.Sqlite;
 using Terraria;
 using TerrariaApi.Server;
 using TShockAPI;
@@ -80,6 +81,10 @@ namespace GodOfWealthPlugin
         Ajustes cfg = new();
         Datos datos = new();
         Command comando;
+        Command comandoGow;
+        Dictionary<string, long> autorizacionesGow = new();
+        readonly Dictionary<int, (bool Gow, DateTime Consultado)> cacheRazasGow = new();
+        DateTime ultimoErrorOrigen = DateTime.MinValue;
         int tick;
         readonly Random azar = new();
         readonly Dictionary<string, int> nivel = new();
@@ -96,6 +101,8 @@ namespace GodOfWealthPlugin
         string Carpeta => Path.Combine(TShock.SavePath, "GodOfWealth");
         string RutaCfg => Path.Combine(Carpeta, "config.json");
         string RutaDatos => Path.Combine(Carpeta, "datos.json");
+        string RutaAutorizaciones => Path.Combine(Carpeta, "autorizaciones.json");
+        string RutaPerfilesOrigins => Path.Combine(TShock.SavePath, "Origins", "perfiles.sqlite");
 
         public GodOfWealth(Main game) : base(game) { Order = 1; }
 
@@ -104,13 +111,17 @@ namespace GodOfWealthPlugin
             Directory.CreateDirectory(Carpeta);
             cfg = Leer<Ajustes>(RutaCfg);
             datos = Leer<Datos>(RutaDatos);
+            autorizacionesGow = Leer<Dictionary<string, long>>(RutaAutorizaciones) ?? new();
+            LimpiarAutorizacionesGow();
             // Duelos cortados por un reinicio: se devuelven las apuestas
             foreach (var d in datos.Duelos.ToList()) { Abonar(d.A, d.Apuesta); Abonar(d.B, d.Apuesta); }
             datos.Duelos.Clear();
             Guardar();
 
             comando = new Command(Comando, "gw", "riqueza");
+            comandoGow = new Command(ComandoAutorizacionGow, "gow");
             Commands.ChatCommands.Add(comando);
+            Commands.ChatCommands.Add(comandoGow);
             ServerApi.Hooks.GameUpdate.Register(this, AlActualizar);
             ServerApi.Hooks.NpcKilled.Register(this, AlMatar);
             ServerApi.Hooks.ServerLeave.Register(this, AlSalir);
@@ -124,6 +135,7 @@ namespace GodOfWealthPlugin
             if (disposing)
             {
                 Commands.ChatCommands.Remove(comando);
+                Commands.ChatCommands.Remove(comandoGow);
                 ServerApi.Hooks.GameUpdate.Deregister(this, AlActualizar);
                 ServerApi.Hooks.NpcKilled.Deregister(this, AlMatar);
                 ServerApi.Hooks.ServerLeave.Deregister(this, AlSalir);
@@ -251,6 +263,131 @@ namespace GodOfWealthPlugin
             Guardar();
         }
 
+        // ---------- Integración independiente con ORIGINS ----------
+        // ORIGINS conserva el perfil como fuente autoritativa. GodOfWealth solo lee
+        // la raza persistida y no comparte assemblies ni referencias de proyecto.
+        bool TieneRazaGow(TSPlayer p, bool forzarConsulta = false)
+        {
+            if (p?.Account == null || p.Account.ID <= 0) return false;
+            int id = p.Account.ID;
+            DateTime ahora = DateTime.UtcNow;
+            if (!forzarConsulta && cacheRazasGow.TryGetValue(id, out var cache) &&
+                (ahora - cache.Consultado).TotalSeconds < 5)
+                return cache.Gow;
+
+            bool gow = false;
+            try
+            {
+                if (File.Exists(RutaPerfilesOrigins))
+                {
+                    var cadena = new SqliteConnectionStringBuilder
+                    {
+                        DataSource = RutaPerfilesOrigins,
+                        Mode = SqliteOpenMode.ReadOnly,
+                        Pooling = false,
+                        DefaultTimeout = 1
+                    };
+                    using var conexion = new SqliteConnection(cadena.ToString());
+                    conexion.Open();
+                    using var consulta = conexion.CreateCommand();
+                    consulta.CommandText = "SELECT race FROM profile WHERE account_id = $accountId LIMIT 1;";
+                    consulta.Parameters.AddWithValue("$accountId", id);
+                    gow = string.Equals(Convert.ToString(consulta.ExecuteScalar()), "gow",
+                        StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch (Exception ex)
+            {
+                if ((ahora - ultimoErrorOrigen).TotalSeconds >= 30)
+                {
+                    ultimoErrorOrigen = ahora;
+                    TShock.Log.Info("[GodOfWealth] No se pudo consultar el perfil ORIGINS: " + ex.GetType().Name);
+                }
+            }
+
+            cacheRazasGow[id] = (gow, ahora);
+            return gow;
+        }
+
+        bool TieneAcceso(TSPlayer p) =>
+            p != null && (p.HasPermission(cfg.Permiso) || (p.IsLoggedIn && TieneRazaGow(p)));
+
+        void LimpiarAutorizacionesGow()
+        {
+            long ahora = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            bool cambio = false;
+            foreach (var id in autorizacionesGow.Where(x => x.Value <= ahora).Select(x => x.Key).ToArray())
+                cambio |= autorizacionesGow.Remove(id);
+            if (cambio) GuardarAutorizacionesGow();
+        }
+
+        void GuardarAutorizacionesGow()
+        {
+            string temporal = RutaAutorizaciones + ".tmp";
+            File.WriteAllText(temporal, JsonConvert.SerializeObject(autorizacionesGow, Formatting.Indented));
+            File.Move(temporal, RutaAutorizaciones, true);
+        }
+
+        bool PuedeAdministrarGow(TSPlayer p)
+        {
+            if (ReferenceEquals(p, TSPlayer.Server)) return true;
+            return p != null && (
+                p.HasPermission("tshock.admin") ||
+                p.HasPermission(cfg.Permiso + ".admin") ||
+                string.Equals(p.Group?.Name, "owner", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(p.Account?.Group, "owner", StringComparison.OrdinalIgnoreCase));
+        }
+
+        void ComandoAutorizacionGow(CommandArgs a)
+        {
+            var caller = a.Player;
+            var x = a.Parameters;
+            if (!PuedeAdministrarGow(caller))
+            {
+                caller.SendErrorMessage("Solo un administrador/owner puede autorizar la raza GOW.");
+                return;
+            }
+            if (x.Count < 2 || !string.Equals(x[0], "on", StringComparison.OrdinalIgnoreCase))
+            {
+                caller.SendInfoMessage("Uso: /GOW On <jugador>");
+                return;
+            }
+
+            string nombre = string.Join(" ", x.Skip(1)).Trim();
+            var candidatos = Conectados().Where(q => q.IsLoggedIn && q.Account != null &&
+                (string.Equals(q.Name, nombre, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(q.Account.Name, nombre, StringComparison.OrdinalIgnoreCase)))
+                .Distinct().Take(2).ToArray();
+            if (candidatos.Length != 1)
+            {
+                caller.SendErrorMessage("Jugador conectado no encontrado o nombre ambiguo. Usa su nombre exacto.");
+                return;
+            }
+
+            var target = candidatos[0];
+            if (TieneRazaGow(target, true))
+            {
+                caller.SendInfoMessage($"{target.Name} ya tiene la raza GOW confirmada.");
+                return;
+            }
+
+            long vence = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000;
+            string id = target.Account.ID.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            autorizacionesGow[id] = vence;
+            try
+            {
+                GuardarAutorizacionesGow();
+                caller.SendSuccessMessage($"Autorización GOW concedida a {target.Name} durante 60 segundos.");
+                target.SendSuccessMessage("Se te autorizó a elegir la raza GOW.");
+                target.SendInfoMessage("Ejecuta /raza elegir GOW y después /raza confirmar antes de que pasen 60 segundos.");
+            }
+            catch (Exception ex)
+            {
+                autorizacionesGow.Remove(id);
+                caller.SendErrorMessage("No se pudo guardar la autorización GOW: " + ex.GetType().Name);
+            }
+        }
+
         // ---------- Utilidades ----------
         static IEnumerable<TSPlayer> Conectados() =>
             TShock.Players.Where(p => p != null && p.Active && p.TPlayer != null);
@@ -309,7 +446,7 @@ namespace GodOfWealthPlugin
                     DarMonedas(p, pago);
                     p.SendSuccessMessage($"Recibiste {Formato(pago)}.");
                 }
-                if (!p.HasPermission(cfg.Permiso)) continue;
+                if (!TieneAcceso(p)) continue;
 
                 long r = Riqueza(p);
                 if (ultima.TryGetValue(c, out long antes) && r - antes >= cfg.AlertaAuditoria)
@@ -425,7 +562,7 @@ namespace GodOfWealthPlugin
             int k = npc.lastInteraction;
             if (k < 0 || k >= 255 || npc.SpawnedFromStatue || npc.value <= 0) return;
             var p = TShock.Players[k];
-            if (p == null || !p.IsLoggedIn || !p.HasPermission(cfg.Permiso)) return;
+            if (p == null || !p.IsLoggedIn || !TieneAcceso(p)) return;
             int n = NivelDe(p, Riqueza(p));
             if (n == 0) return;
             long extra = (long)(npc.value * cfg.Niveles[n - 1].BonusMonedas / 100f);
@@ -556,7 +693,7 @@ namespace GodOfWealthPlugin
                 else p.SendErrorMessage("/gw pagar <cuenta> <cantidad>");
                 return;
             }
-            if (!p.HasPermission(cfg.Permiso)) { p.SendErrorMessage($"Necesitas el permiso {cfg.Permiso}."); return; }
+            if (!TieneAcceso(p)) { p.SendErrorMessage($"Necesitas el permiso {cfg.Permiso} o haber confirmado la raza GOW."); return; }
 
             switch (sub)
             {
@@ -568,7 +705,7 @@ namespace GodOfWealthPlugin
                     break;
                 case "top":
                     int puesto = 1;
-                    foreach (var j in Conectados().Where(q => q.IsLoggedIn && q.HasPermission(cfg.Permiso))
+                    foreach (var j in Conectados().Where(q => q.IsLoggedIn && TieneAcceso(q))
                                  .OrderByDescending(Riqueza).Take(5))
                         p.SendInfoMessage($"{puesto++}. {j.Name}: {Formato(Riqueza(j))}");
                     break;
