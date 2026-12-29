@@ -138,4 +138,75 @@ namespace GodOfWealthPlugin
         // ---------- Archivos ----------
         T Leer<T>(string ruta) where T : new()
         {
-            if (!File.Ex
+            if (!File.Exists(ruta))
+            {
+                var nuevo = new T();
+                File.WriteAllText(ruta, JsonConvert.SerializeObject(nuevo, Formatting.Indented));
+                return nuevo;
+            }
+            // Si el JSON está mal, el plugin avisa y no sobrescribe el archivo
+            return JsonConvert.DeserializeObject<T>(File.ReadAllText(ruta),
+                new JsonSerializerSettings { ObjectCreationHandling = ObjectCreationHandling.Replace });
+        }
+
+        void Guardar() => File.WriteAllText(RutaDatos, JsonConvert.SerializeObject(datos, Formatting.Indented));
+
+        void AlRecargar(ReloadEventArgs e)
+        {
+            try { cfg = Leer<Ajustes>(RutaCfg); e.Player.SendSuccessMessage("GodOfWealth recargado."); }
+            catch (Exception ex) { e.Player.SendErrorMessage("Config de GodOfWealth inválida: " + ex.Message); }
+        }
+
+        // ---------- Dinero ----------
+        static long Valor(Item it)
+        {
+            if (it == null || it.IsAir) return 0;
+            foreach (var m in Monedas) if (it.type == m.Id) return m.Valor * it.stack;
+            return 0;
+        }
+
+        long Riqueza(TSPlayer p)
+        {
+            var t = p.TPlayer;
+            long total = t.inventory.Take(54).Sum(i => Valor(i));
+            if (cfg.ContarBancos)
+                foreach (var banco in new[] { t.bank, t.bank2, t.bank3, t.bank4 })
+                    total += banco.item.Sum(i => Valor(i));
+            return total;
+        }
+
+        static string Formato(long c)
+        {
+            var partes = new List<string>();
+            string[] nombres = { "platino", "oro", "plata", "cobre" };
+            for (int i = 0; i < 4; i++)
+            {
+                long n = c / Monedas[i].Valor;
+                c %= Monedas[i].Valor;
+                if (n > 0) partes.Add($"{n} {nombres[i]}");
+            }
+            return partes.Count == 0 ? "0 cobre" : string.Join(" ", partes);
+        }
+
+        // 5 = 5 oro; sufijos: pt (platino), o (oro), pl (plata), c (cobre)
+        static bool Cantidad(string texto, out long c)
+        {
+            long mult = 10_000;
+            string s = texto.ToLower();
+            if (s.EndsWith("pt")) { mult = 1_000_000; s = s[..^2]; }
+            else if (s.EndsWith("pl")) { mult = 100; s = s[..^2]; }
+            else if (s.EndsWith("o")) s = s[..^1];
+            else if (s.EndsWith("c")) { mult = 1; s = s[..^1]; }
+            bool ok = long.TryParse(s, out long n) && n > 0 && n <= 10_000_000;
+            c = ok ? n * mult : 0;
+            return ok;
+        }
+
+        bool Cobrar(TSPlayer p, long costo)
+        {
+            if (!Main.ServerSideCharacter) { p.SendErrorMessage("Gastar monedas requiere SSC activado."); return false; }
+            var inv = p.TPlayer.inventory;
+            long total = inv.Take(54).Sum(i => Valor(i));
+            if (total < costo) { p.SendErrorMessage($"Necesitas {Formato(costo)} en el inventario."); return false; }
+
+            var libres = new List<int>(
