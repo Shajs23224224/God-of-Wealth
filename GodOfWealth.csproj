@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TShock" Version="6.2.1" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="9.0.0" ExcludeAssets="runtime" PrivateAssets="all" />
   </ItemGroup>
 </Project>
