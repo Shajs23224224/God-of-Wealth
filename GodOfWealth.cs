@@ -209,4 +209,81 @@ namespace GodOfWealthPlugin
             long total = inv.Take(54).Sum(i => Valor(i));
             if (total < costo) { p.SendErrorMessage($"Necesitas {Formato(costo)} en el inventario."); return false; }
 
-            var libres = new List<int>(
+            var libres = new List<int>();
+            for (int i = 0; i < 54; i++)
+                if (Valor(inv[i]) > 0) { inv[i].TurnToAir(); libres.Add(i); }
+            for (int i = 50; i < 54; i++)
+                if (inv[i].IsAir && !libres.Contains(i)) libres.Add(i);
+            var orden = libres.OrderByDescending(i => i >= 50).ToList();
+
+            long resto = total - costo;
+            int k = 0;
+            foreach (var m in Monedas)
+                while (resto >= m.Valor && k < orden.Count)
+                {
+                    int n = (int)Math.Min(resto / m.Valor, m.Id == 74 ? 9999 : 99);
+                    inv[orden[k]].SetDefaults(m.Id);
+                    inv[orden[k]].stack = n;
+                    k++;
+                    resto -= n * m.Valor;
+                }
+            foreach (int i in orden) p.SendData(PacketTypes.PlayerSlot, "", p.Index, i);
+            if (resto > 0) Abonar(p.Account.Name, resto);
+            return true;
+        }
+
+        static void DarMonedas(TSPlayer p, long c)
+        {
+            foreach (var m in Monedas)
+                while (c >= m.Valor)
+                {
+                    int n = (int)Math.Min(c / m.Valor, m.Id == 74 ? 9999 : 99);
+                    p.GiveItem(m.Id, n);
+                    c -= n * m.Valor;
+                }
+        }
+
+        // Todo pago queda guardado y se entrega cuando el jugador está conectado y vivo
+        void Abonar(string cuenta, long c)
+        {
+            datos.Pendientes.TryGetValue(cuenta, out long antes);
+            datos.Pendientes[cuenta] = antes + c;
+            Guardar();
+        }
+
+        // ---------- Utilidades ----------
+        static IEnumerable<TSPlayer> Conectados() =>
+            TShock.Players.Where(p => p != null && p.Active && p.TPlayer != null);
+
+        static TSPlayer PorCuenta(string cuenta) =>
+            Conectados().FirstOrDefault(p => p.IsLoggedIn && p.Account.Name == cuenta);
+
+        int NivelDe(TSPlayer p, long r)
+        {
+            int n = 0;
+            for (int i = 0; i < cfg.Niveles.Count; i++)
+            {
+                var v = cfg.Niveles[i];
+                if (r >= v.Minimo && (!cfg.NivelesPorPermiso || p.HasPermission($"{cfg.Permiso}.{v.Nombre.ToLower()}")))
+                    n = i + 1;
+            }
+            return n;
+        }
+
+        // Escala logarítmica: 1 platino = x3, 100 platino = x5
+        int Potencia(TSPlayer p, int baseDano) =>
+            (int)(baseDano * Math.Max(1.0, Math.Log10(Riqueza(p) + 1) - 3));
+
+        static bool Enemigo(NPC n) =>
+            n.active && n.life > 0 && !n.friendly && !n.townNPC && !n.dontTakeDamage && n.type != 488;
+
+        static void Golpear(TSPlayer p, int id, int dano)
+        {
+            var npc = Main.npc[id];
+            npc.PlayerInteraction(p.Index);
+            TSPlayer.Server.StrikeNPC(id, dano, 4f, npc.Center.X > p.TPlayer.Center.X ? 1 : -1);
+        }
+
+        static void Proyectil(TSPlayer p, float x, float y, float vy, int tipo, int dano)
+        {
+            int i = Projectil
