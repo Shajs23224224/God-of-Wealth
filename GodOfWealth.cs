@@ -239,4 +239,50 @@ namespace GodOfWealthPlugin
                 while (c >= m.Valor)
                 {
                     int n = (int)Math.Min(c / m.Valor, m.Id == 74 ? 9999 : 99);
-                    p.GiveItem
+                    p.GiveItemm(m.Id, n);
+                    c -= n * m.Valor;
+                }
+        }
+
+        // Todo pago queda guardado y se entrega cuando el jugador está conectado y vivo
+        void Abonar(string cuenta, long c)
+        {
+            datos.Pendientes.TryGetValue(cuenta, out long antes);
+            datos.Pendientes[cuenta] = antes + c;
+            Guardar();
+        }
+
+        // ---------- Utilidades ----------
+        static IEnumerable<TSPlayer> Conectados() =>
+            TShock.Players.Where(p => p != null && p.Active && p.TPlayer != null);
+
+        static TSPlayer PorCuenta(string cuenta) =>
+            Conectados().FirstOrDefault(p => p.IsLoggedIn && p.Account.Name == cuenta);
+
+        int NivelDe(TSPlayer p, long r)
+        {
+            int n = 0;
+            for (int i = 0; i < cfg.Niveles.Count; i++)
+            {
+                var v = cfg.Niveles[i];
+                if (r >= v.Minimo && (!cfg.NivelesPorPermiso || p.HasPermission($"{cfg.Permiso}.{v.Nombre.ToLower()}")))
+                    n = i + 1;
+            }
+            return n;
+        }
+
+        // Escala logarítmica: 1 platino = x3, 100 platino = x5
+        int Potencia(TSPlayer p, int baseDano) =>
+            (int)(baseDano * Math.Max(1.0, Math.Log10(Riqueza(p) + 1) - 3));
+
+        static bool Enemigo(NPC n) =>
+            n.active && n.life > 0 && !n.friendly && !n.townNPC && !n.dontTakeDamage && n.type != 488;
+
+        static void Golpear(TSPlayer p, int id, int dano)
+        {
+            var npc = Main.npc[id];
+            npc.PlayerInteraction(p.Index);
+            TSPlayer.Server.StrikeNPC(id, dano, 4f, npc.Center.X > p.TPlayer.Center.X ? 1 : -1);
+        }
+
+        static void Proyectil(TSPla
