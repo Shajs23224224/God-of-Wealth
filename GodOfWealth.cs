@@ -81,4 +81,37 @@ namespace GodOfWealthPlugin
         Datos datos = new();
         Command comando;
         int tick;
-        readonly Random azar = new(
+        readonly Random azar = new();
+        readonly Dictionary<string, int> nivel = new();
+        readonly Dictionary<string, long> ultima = new();
+        readonly Dictionary<string, DateTime> espera = new();
+        readonly Dictionary<string, DateTime> midas = new();
+        readonly Dictionary<string, DateTime> impuesto = new();
+        readonly Dictionary<string, int> usosVida = new();
+        readonly Dictionary<int, (string Atacante, DateTime Cuando)> golpePvp = new();
+        readonly Dictionary<string, (string Tipo, string De, long Cant, DateTime Expira)> ofertas = new();
+        readonly HashSet<int> muertos = new();
+        readonly List<string> auditoria = new();
+
+        string Carpeta => Path.Combine(TShock.SavePath, "GodOfWealth");
+        string RutaCfg => Path.Combine(Carpeta, "config.json");
+        string RutaDatos => Path.Combine(Carpeta, "datos.json");
+
+        public GodOfWealth(Main game) : base(game) { Order = 1; }
+
+        public override void Initialize()
+        {
+            Directory.CreateDirectory(Carpeta);
+            cfg = Leer<Ajustes>(RutaCfg);
+            datos = Leer<Datos>(RutaDatos);
+            // Duelos cortados por un reinicio: se devuelven las apuestas
+            foreach (var d in datos.Duelos.ToList()) { Abonar(d.A, d.Apuesta); Abonar(d.B, d.Apuesta); }
+            datos.Duelos.Clear();
+            Guardar();
+
+            comando = new Command(Comando, "gw", "riqueza");
+            Commands.ChatCommands.Add(comando);
+            ServerApi.Hooks.GameUpdate.Register(this, AlActualizar);
+            ServerApi.Hooks.NpcKilled.Register(this, AlMatar);
+            ServerApi.Hooks.ServerLeave.Register(this, AlSalir);
+            GetDataHandlers.NPCStrike += AlGolpea
