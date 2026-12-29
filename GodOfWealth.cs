@@ -41,4 +41,44 @@ namespace GodOfWealthPlugin
         };
         public Dictionary<string, long> Costos = new()
         {
-            ["comida"] = 20_000, ["vida"] = 50_000, ["sub
+            ["comida"] = 20_000, ["vida"] = 50_000, ["subasta"] = 100_000,
+            ["lluvia"] = 50_000, ["midas"] = 100_000, ["impuesto"] = 200_000,
+            ["golem"] = 500_000, ["decreto"] = 1_000_000, ["invasion"] = 5_000_000
+        };
+        public Dictionary<string, int> EnfriamientoSegundos = new()
+        {
+            ["comida"] = 10, ["vida"] = 30, ["subasta"] = 30, ["lluvia"] = 30, ["midas"] = 120,
+            ["impuesto"] = 120, ["golem"] = 60, ["decreto"] = 600, ["invasion"] = 1800
+        };
+        public int[] BuffsSubasta = { 5, 2, 3, 117, 115, 114, 113, 104, 9, 111, 257 };
+    }
+
+    public class Deuda { public string Prestamista, Deudor; public long Capital; public DateTime Desde; }
+    public class Duelo { public string A, B; public long Apuesta; }
+    public class Tesoro { public int X, Y; public long Cantidad; }
+    public class Datos
+    {
+        public Dictionary<string, long> Pendientes = new();
+        public Dictionary<string, long> Recompensas = new();
+        public List<Deuda> Deudas = new();
+        public List<Duelo> Duelos = new();
+        public List<Tesoro> Tesoros = new();
+        public long Donado;
+    }
+
+    [ApiVersion(2, 1)]
+    public class GodOfWealth : TerrariaPlugin
+    {
+        public override string Name => "GodOfWealth";
+        public override string Author => "Yamasha";
+        public override string Description => "Entre más monedas, más poder.";
+        public override Version Version => new Version(1, 0, 0);
+
+        static readonly (int Id, long Valor)[] Monedas =
+            { (74, 1_000_000), (73, 10_000), (72, 100), (71, 1) };
+
+        Ajustes cfg = new();
+        Datos datos = new();
+        Command comando;
+        int tick;
+        readonly Random azar = new(
