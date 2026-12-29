@@ -1,6 +1,6 @@
 # GodOfWealth 1.0.0: guía completa
 
-Plugin para TShock 6.2.1 (Terraria 1.4.5.8). Quien tenga el permiso `Godofwealth` gana poder según sus monedas.
+Plugin para TShock 6.2.1 (Terraria 1.4.5.8). Quien tenga el permiso `Godofwealth` o haya confirmado la raza externa `GOW` de ORIGINS gana poder según sus monedas.
 
 **Estado:** código sin compilar ni probar. El zip no trae el `.dll`; se genera con los pasos de abajo.
 
@@ -124,6 +124,7 @@ Un JSON mal escrito impide cargar el plugin al arrancar.
 |---|---|
 | Actions en rojo | Copia las líneas con `error` |
 | `/gw` no existe | `.dll` en `ServerPlugins`, TShock 6.2.1, log de arranque |
-| Sin buffs | Permiso exacto, sesión iniciada, mínimo 1 oro |
+| Sin buffs | Permiso `Godofwealth` o raza GOW confirmada, sesión iniciada, mínimo 1 oro |
+| `/raza elegir GOW` no disponible | Instala la versión actualizada de ORIGINS y solicita `/GOW On <jugador>` |
 | "Requiere SSC" | Paso 3 y reiniciar |
 | No pueden entrar | Cliente en 1.4.5.8 |
