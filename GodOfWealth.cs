@@ -114,4 +114,45 @@ namespace GodOfWealthPlugin
             ServerApi.Hooks.GameUpdate.Register(this, AlActualizar);
             ServerApi.Hooks.NpcKilled.Register(this, AlMatar);
             ServerApi.Hooks.ServerLeave.Register(this, AlSalir);
-            GetDataHandlers.NPCStrike += AlGolpea
+            GetDataHandlers.NPCStrike += AlGolpeaarNpc;
+            GetDataHandlers.PlayerDamage += AlDanarJugador;
+            GeneralHooks.ReloadEvent += AlRecargar;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Commands.ChatCommands.Remove(commando);
+                ServerApi.Hooks.GameUpdate.Deregister(this, AlActualizar);
+                ServerApi.Hooks.NpcKilled.Deregister(this, AlMatar);
+                ServerApi.Hooks.ServerLeave.Deregister(this, AlSalir);
+                GetDataHandlers.NPCStrike -= AlGolpearNpc;
+                GetDataHandlers.PlayerDamage -= AlDanarJugador;
+                GeneralHooks.ReloadEvent -= AlRecargar;
+                Guardar();
+            }
+            base.Dispose(disposing);
+        }
+
+        // ---------- Archivos ----------
+        T Leer<T>(string ruta) where T : new()
+        {
+            if (!File.Exists(ruta))
+            {
+                var nuevo = new T();
+                File.WriteAllText(ruta, JsonConvert.SerializeObject(nuevo, Formatting.Indented));
+                return nuevo;
+            }
+            // Si el JSON está mal, el plugin avisa y no sobrescribe el archivo
+            return JsonConvert.DeserializeObject<T>(File.ReadAllText(ruta),
+                new JsonSerializerSettings { ObjectCreationHandling = ObjectCreationHandling.Replace });
+        }
+
+        void Guardar() => File.WriteAllText(RutaDatos, JsonConvert.SerializeObject(datos, Formatting.Indented));
+
+        void AlRecargar(ReloadEventArgs e)
+        {
+            try { cfg = Leer<Ajustes>(RutaCfg); e.Player.SendSuccessMessage("GodOfWealth recargado."); }
+            catch (Exception ex) { e.Player.SendErrorMessage("Config de GodOfWealth inválida: " + ex.Message); }
+        }
