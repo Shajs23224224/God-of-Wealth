@@ -429,4 +429,127 @@ namespace GodOfWealthPlugin
             int n = NivelDe(p, Riqueza(p));
             if (n == 0) return;
             long extra = (long)(npc.value * cfg.Niveles[n - 1].BonusMonedas / 100f);
-            if
+            if (extra > 0) DarMonedas(p, extra);
+        }
+
+        // ---------- Poderes ----------
+        bool Usar(TSPlayer p, string poder, int nivelMin, int multiplicador = 1)
+        {
+            if (NivelDe(p, Riqueza(p)) < nivelMin)
+            {
+                p.SendErrorMessage($"Necesitas nivel {cfg.Niveles[nivelMin - 1].Nombre}.");
+                return false;
+            }
+            string k = p.Account.Name + "|" + poder;
+            if (espera.TryGetValue(k, out var t) && DateTime.UtcNow < t)
+            {
+                p.SendErrorMessage($"Espera {(int)(t - DateTime.UtcNow).TotalSeconds + 1} s.");
+                return false;
+            }
+            if (!Cobrar(p, cfg.Costos[poder] * multiplicador)) return false;
+            espera[k] = DateTime.UtcNow.AddSeconds(cfg.EnfriamientoSegundos[poder]);
+            return true;
+        }
+
+        void Decreto(TSPlayer p, string tipo)
+        {
+            int inv = tipo switch { "goblins" => 1, "escarcha" => 2, "piratas" => 3, "marcianos" => 4, _ => 0 };
+            if (inv == 0 && !new[] { "dia", "noche", "lluvia", "despejar", "meteorito" }.Contains(tipo))
+            {
+                p.SendErrorMessage("/gw decreto dia|noche|lluvia|despejar|meteorito|goblins|escarcha|piratas|marcianos");
+                return;
+            }
+            if (inv != 0 && Main.invasionType != 0) { p.SendErrorMessage("Ya hay una invasión."); return; }
+            if (!Usar(p, inv != 0 ? "invasion" : "decreto", 4)) return;
+
+            if (inv != 0) { Main.invasionDelay = 0; Main.StartInvasion(inv); }
+            else if (tipo == "dia") TSPlayer.Server.SetTime(true, 0);
+            else if (tipo == "noche") TSPlayer.Server.SetTime(false, 0);
+            else if (tipo == "lluvia") Main.StartRain();
+            else if (tipo == "despejar") Main.StopRain();
+            else WorldGen.dropMeteor();
+            TSPlayer.All.SendData(PacketTypes.WorldInfo);
+            TSPlayer.All.SendInfoMessage($"Decreto de {p.Name}: {tipo}.");
+        }
+
+        TSPlayer Objetivo(TSPlayer p, string nombre)
+        {
+            var lista = TSPlayer.FindByNameOrID(nombre);
+            if (lista.Count == 1 && lista[0].IsLoggedIn && lista[0].Index != p.Index
+                && lista[0].Account.Name != p.Account.Name) return lista[0];
+            p.SendErrorMessage("Jugador no válido (debe ser otro, único y con sesión iniciada).");
+            return null;
+        }
+
+        void Aceptar(TSPlayer p)
+        {
+            string yo = p.Account.Name;
+            if (!ofertas.TryGetValue(yo, out var o) || DateTime.UtcNow > o.Expira)
+            { p.SendErrorMessage("No tienes ofertas vigentes."); return; }
+            ofertas.Remove(yo);
+            var otro = PorCuenta(o.De);
+            if (otro == null) { p.SendErrorMessage("El otro jugador se desconectó."); return; }
+
+            if (o.Tipo == "prestar")
+            {
+                if (!Cobrar(otro, o.Cant)) return;
+                datos.Deudas.Add(new Deuda { Prestamista = o.De, Deudor = yo, Capital = o.Cant, Desde = DateTime.UtcNow });
+                Abonar(yo, o.Cant);
+                otro.SendSuccessMessage($"{p.Name} aceptó tu préstamo.");
+                return;
+            }
+            if (datos.Duelos.Any(d => d.A == yo || d.B == yo || d.A == o.De || d.B == o.De))
+            { p.SendErrorMessage("Uno de los dos ya está en un duelo."); return; }
+            if (p.TPlayer.dead || otro.TPlayer.dead) { p.SendErrorMessage("Ambos deben estar vivos."); return; }
+            if (!Cobrar(otro, o.Cant)) return;
+            if (!Cobrar(p, o.Cant)) { Abonar(o.De, o.Cant); return; }
+            datos.Duelos.Add(new Duelo { A = o.De, B = yo, Apuesta = o.Cant });
+            Guardar();
+            TSPlayer.All.SendInfoMessage($"Duelo {otro.Name} vs {p.Name} por {Formato(o.Cant * 2)}. Activen PvP: el primero en morir pierde.");
+        }
+
+        long Debe(Deuda d) =>
+            (long)Math.Ceiling(d.Capital * (1 + cfg.InteresPorHora / 100 * (DateTime.UtcNow - d.Desde).TotalHours));
+
+        void Pagar(TSPlayer p, string cuenta, long c)
+        {
+            var d = datos.Deudas.FirstOrDefault(x => x.Deudor == p.Account.Name &&
+                x.Prestamista.Equals(cuenta, StringComparison.OrdinalIgnoreCase));
+            if (d == null) { p.SendErrorMessage("No le debes nada a esa cuenta."); return; }
+            long total = Debe(d);
+            c = Math.Min(c, total);
+            if (!Cobrar(p, c)) return;
+            d.Capital = total - c;
+            d.Desde = DateTime.UtcNow;
+            if (d.Capital <= 0) datos.Deudas.Remove(d);
+            Abonar(d.Prestamista, c);
+            p.SendSuccessMessage($"Pagaste {Formato(c)}. Resta {Formato(total - c)}.");
+        }
+
+        void Comando(CommandArgs a)
+        {
+            var p = a.Player;
+            var x = a.Parameters;
+            string sub = x.Count > 0 ? x[0].ToLower() : "info";
+
+            if (sub == "auditoria")
+            {
+                if (!p.HasPermission(cfg.Permiso + ".admin")) { p.SendErrorMessage("Sin permiso."); return; }
+                if (auditoria.Count == 0) p.SendInfoMessage("Sin alertas.");
+                foreach (var l in auditoria.TakeLast(10)) p.SendInfoMessage(l);
+                return;
+            }
+            if (!p.RealPlayer || !p.IsLoggedIn) { p.SendErrorMessage("Inicia sesión dentro del juego."); return; }
+
+            // Disponibles sin el permiso
+            if (sub == "aceptar") { Aceptar(p); return; }
+            if (sub == "deudas")
+            {
+                var mias = datos.Deudas.Where(d => d.Deudor == p.Account.Name || d.Prestamista == p.Account.Name).ToList();
+                if (mias.Count == 0) p.SendInfoMessage("Sin deudas.");
+                foreach (var d in mias) p.SendInfoMessage($"{d.Deudor} debe {Formato(Debe(d))} a {d.Prestamista}");
+                return;
+            }
+            if (sub == "pagar")
+            {
+                if (x.Count == 3 && Cantidad(x[2], out long abono)) Pagar(p, x[1], a
