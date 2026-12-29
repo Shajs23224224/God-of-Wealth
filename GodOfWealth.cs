@@ -33,7 +33,7 @@ namespace GodOfWealthPlugin
         // 113 Lifeforce, 117 Wrath, 115 Rage, 111 Dangersense, 9 Spelunker, 105 Heartreach
         public List<Nivel> Niveles = new()
         {
-            new Nivel("Bronze",        10_000,  5, 11),
+            new Nivel("Bronce",        10_000,  5, 11),
             new Nivel("Plata",        100_000, 10, 11, 5, 3),
             new Nivel("Oro",        1_000_000, 15, 11, 5, 3, 2, 104),
             new Nivel("Platino",   10_000_000, 25, 11, 5, 3, 2, 104, 114, 113, 117),
@@ -114,7 +114,7 @@ namespace GodOfWealthPlugin
             ServerApi.Hooks.GameUpdate.Register(this, AlActualizar);
             ServerApi.Hooks.NpcKilled.Register(this, AlMatar);
             ServerApi.Hooks.ServerLeave.Register(this, AlSalir);
-            GetDataHandlers.NPCStrike += AlGolpeaarNpc;
+            GetDataHandlers.NPCStrike += AlGolpearNpc;
             GetDataHandlers.PlayerDamage += AlDanarJugador;
             GeneralHooks.ReloadEvent += AlRecargar;
         }
@@ -123,7 +123,7 @@ namespace GodOfWealthPlugin
         {
             if (disposing)
             {
-                Commands.ChatCommands.Remove(commando);
+                Commands.ChatCommands.Remove(comando);
                 ServerApi.Hooks.GameUpdate.Deregister(this, AlActualizar);
                 ServerApi.Hooks.NpcKilled.Deregister(this, AlMatar);
                 ServerApi.Hooks.ServerLeave.Deregister(this, AlSalir);
@@ -155,7 +155,6 @@ namespace GodOfWealthPlugin
         {
             try { cfg = Leer<Ajustes>(RutaCfg); e.Player.SendSuccessMessage("GodOfWealth recargado."); }
             catch (Exception ex) { e.Player.SendErrorMessage("Config de GodOfWealth inválida: " + ex.Message); }
-        }Message("Config de GodOfWealth inválida: " + ex.Message); }
         }
 
         // ---------- Dinero ----------
@@ -239,7 +238,7 @@ namespace GodOfWealthPlugin
                 while (c >= m.Valor)
                 {
                     int n = (int)Math.Min(c / m.Valor, m.Id == 74 ? 9999 : 99);
-                    p.GiveItemm(m.Id, n);
+                    p.GiveItem(m.Id, n);
                     c -= n * m.Valor;
                 }
         }
@@ -285,4 +284,401 @@ namespace GodOfWealthPlugin
             TSPlayer.Server.StrikeNPC(id, dano, 4f, npc.Center.X > p.TPlayer.Center.X ? 1 : -1);
         }
 
-        static void Proyectil(TSPla
+        static void Proyectil(TSPlayer p, float x, float y, float vy, int tipo, int dano)
+        {
+            int i = Projectile.NewProjectile(Projectile.GetNoneSource(), x, y, 0f, vy, tipo, dano, 2f, p.Index);
+            TSPlayer.All.SendData(PacketTypes.ProjectileNew, "", i);
+        }
+
+        // ---------- Hooks ----------
+        void AlActualizar(EventArgs e)
+        {
+            if (++tick % 30 != 0) return;
+            RevisarDuelos();
+            foreach (var p in Conectados().ToList())
+            {
+                if (p.TPlayer.dead) { if (muertos.Add(p.Index)) Perder(p); continue; }
+                muertos.Remove(p.Index);
+                if (!p.IsLoggedIn) continue;
+                string c = p.Account.Name;
+
+                if (datos.Pendientes.TryGetValue(c, out long pago))
+                {
+                    datos.Pendientes.Remove(c);
+                    Guardar();
+                    DarMonedas(p, pago);
+                    p.SendSuccessMessage($"Recibiste {Formato(pago)}.");
+                }
+                if (!p.HasPermission(cfg.Permiso)) continue;
+
+                long r = Riqueza(p);
+                if (ultima.TryGetValue(c, out long antes) && r - antes >= cfg.AlertaAuditoria)
+                {
+                    string aviso = $"{DateTime.Now:g} {c}: +{Formato(r - antes)}";
+                    auditoria.Add(aviso);
+                    if (auditoria.Count > 50) auditoria.RemoveAt(0);
+                    TShock.Log.Info("[GodOfWealth] " + aviso);
+                }
+                ultima[c] = r;
+
+                int n = NivelDe(p, r);
+                if (nivel.TryGetValue(c, out int previo) && n > previo)
+                    TSPlayer.All.SendInfoMessage($"{p.Name} ascendió a {cfg.Niveles[n - 1].Nombre}.");
+                nivel[c] = n;
+                if (n > 0 && tick % 120 == 0)
+                    foreach (int b in cfg.Niveles[n - 1].Buffs) p.SetBuff(b, 300, true);
+            }
+
+            for (int i = datos.Tesoros.Count - 1; i >= 0; i--)
+            {
+                var t = datos.Tesoros[i];
+                var tile = Main.tile[t.X, t.Y];
+                if (tile != null && tile.active()) continue;
+                var h = Conectados().FirstOrDefault(p => p.IsLoggedIn &&
+                    Math.Abs(p.TileX - t.X) <= 20 && Math.Abs(p.TileY - t.Y) <= 20);
+                if (h == null) continue;
+                datos.Tesoros.RemoveAt(i);
+                Abonar(h.Account.Name, t.Cantidad);
+                TSPlayer.All.SendInfoMessage($"{h.Name} desenterró un tesoro de {Formato(t.Cantidad)}.");
+            }
+        }
+
+        // Muerte: se resuelven duelos y recompensas
+        void Perder(TSPlayer p)
+        {
+            if (!p.IsLoggedIn) return;
+            string c = p.Account.Name;
+            usosVida.Remove(c);
+            var d = datos.Duelos.FirstOrDefault(x => x.A == c || x.B == c);
+            if (d != null)
+            {
+                string gana = d.A == c ? d.B : d.A;
+                datos.Duelos.Remove(d);
+                Abonar(gana, d.Apuesta * 2);
+                TSPlayer.All.SendInfoMessage($"{gana} ganó el duelo y {Formato(d.Apuesta * 2)}.");
+            }
+            if (golpePvp.TryGetValue(p.Index, out var g) && (DateTime.UtcNow - g.Cuando).TotalSeconds < 10
+                && g.Atacante != c && datos.Recompensas.TryGetValue(c, out long premio))
+            {
+                datos.Recompensas.Remove(c);
+                Abonar(g.Atacante, premio);
+                TSPlayer.All.SendInfoMessage($"{g.Atacante} cobró la recompensa por {p.Name}: {Formato(premio)}.");
+            }
+            golpePvp.Remove(p.Index);
+        }
+
+        void AlSalir(LeaveEventArgs e)
+        {
+            golpePvp.Remove(e.Who);
+            muertos.Remove(e.Who);
+        }
+
+        // Si alguien abandona un duelo, gana el que sigue conectado
+        void RevisarDuelos()
+        {
+            foreach (var d in datos.Duelos.ToList())
+            {
+                bool a = PorCuenta(d.A) != null, b = PorCuenta(d.B) != null;
+                if (a && b) continue;
+                datos.Duelos.Remove(d);
+                if (a) Abonar(d.A, d.Apuesta * 2);
+                else if (b) Abonar(d.B, d.Apuesta * 2);
+                else { Abonar(d.A, d.Apuesta); Abonar(d.B, d.Apuesta); }
+                TSPlayer.All.SendInfoMessage("Duelo terminado por desconexión.");
+            }
+        }
+
+        void AlDanarJugador(object s, GetDataHandlers.PlayerDamageEventArgs e)
+        {
+            var p = e.Player;
+            int objetivo = e.ID;
+            if (e.PVP && p != null && p.IsLoggedIn && objetivo != p.Index)
+                golpePvp[objetivo] = (p.Account.Name, DateTime.UtcNow);
+        }
+
+        void AlGolpearNpc(object s, GetDataHandlers.NPCStrikeEventArgs e)
+        {
+            var p = e.Player;
+            int id = e.ID;
+            if (p == null || !p.IsLoggedIn || id < 0 || id >= Main.maxNPCs || !Enemigo(Main.npc[id])) return;
+            string c = p.Account.Name;
+            if (midas.TryGetValue(c, out var hasta) && DateTime.UtcNow < hasta)
+            {
+                midas.Remove(c);
+                Main.npc[id].AddBuff(72, 1200);   // Midas
+                Golpear(p, id, Potencia(p, 100));
+            }
+            if (impuesto.TryGetValue(c, out var fin) && DateTime.UtcNow < fin)
+            {
+                string k = c + "|cura";
+                if (!espera.TryGetValue(k, out var t) || DateTime.UtcNow >= t)
+                {
+                    espera[k] = DateTime.UtcNow.AddSeconds(0.5);
+                    p.Heal(4);
+                }
+            }
+        }
+
+        void AlMatar(NpcKilledEventArgs e)
+        {
+            var npc = e.npc;
+            int k = npc.lastInteraction;
+            if (k < 0 || k >= 255 || npc.SpawnedFromStatue || npc.value <= 0) return;
+            var p = TShock.Players[k];
+            if (p == null || !p.IsLoggedIn || !p.HasPermission(cfg.Permiso)) return;
+            int n = NivelDe(p, Riqueza(p));
+            if (n == 0) return;
+            long extra = (long)(npc.value * cfg.Niveles[n - 1].BonusMonedas / 100f);
+            if (extra > 0) DarMonedas(p, extra);
+        }
+
+        // ---------- Poderes ----------
+        bool Usar(TSPlayer p, string poder, int nivelMin, int multiplicador = 1)
+        {
+            if (NivelDe(p, Riqueza(p)) < nivelMin)
+            {
+                p.SendErrorMessage($"Necesitas nivel {cfg.Niveles[nivelMin - 1].Nombre}.");
+                return false;
+            }
+            string k = p.Account.Name + "|" + poder;
+            if (espera.TryGetValue(k, out var t) && DateTime.UtcNow < t)
+            {
+                p.SendErrorMessage($"Espera {(int)(t - DateTime.UtcNow).TotalSeconds + 1} s.");
+                return false;
+            }
+            if (!Cobrar(p, cfg.Costos[poder] * multiplicador)) return false;
+            espera[k] = DateTime.UtcNow.AddSeconds(cfg.EnfriamientoSegundos[poder]);
+            return true;
+        }
+
+        void Decreto(TSPlayer p, string tipo)
+        {
+            int inv = tipo switch { "goblins" => 1, "escarcha" => 2, "piratas" => 3, "marcianos" => 4, _ => 0 };
+            if (inv == 0 && !new[] { "dia", "noche", "lluvia", "despejar", "meteorito" }.Contains(tipo))
+            {
+                p.SendErrorMessage("/gw decreto dia|noche|lluvia|despejar|meteorito|goblins|escarcha|piratas|marcianos");
+                return;
+            }
+            if (inv != 0 && Main.invasionType != 0) { p.SendErrorMessage("Ya hay una invasión."); return; }
+            if (!Usar(p, inv != 0 ? "invasion" : "decreto", 4)) return;
+
+            if (inv != 0) { Main.invasionDelay = 0; Main.StartInvasion(inv); }
+            else if (tipo == "dia") TSPlayer.Server.SetTime(true, 0);
+            else if (tipo == "noche") TSPlayer.Server.SetTime(false, 0);
+            else if (tipo == "lluvia") Main.StartRain();
+            else if (tipo == "despejar") Main.StopRain();
+            else WorldGen.dropMeteor();
+            TSPlayer.All.SendData(PacketTypes.WorldInfo);
+            TSPlayer.All.SendInfoMessage($"Decreto de {p.Name}: {tipo}.");
+        }
+
+        TSPlayer Objetivo(TSPlayer p, string nombre)
+        {
+            var lista = TSPlayer.FindByNameOrID(nombre);
+            if (lista.Count == 1 && lista[0].IsLoggedIn && lista[0].Index != p.Index
+                && lista[0].Account.Name != p.Account.Name) return lista[0];
+            p.SendErrorMessage("Jugador no válido (debe ser otro, único y con sesión iniciada).");
+            return null;
+        }
+
+        void Aceptar(TSPlayer p)
+        {
+            string yo = p.Account.Name;
+            if (!ofertas.TryGetValue(yo, out var o) || DateTime.UtcNow > o.Expira)
+            { p.SendErrorMessage("No tienes ofertas vigentes."); return; }
+            ofertas.Remove(yo);
+            var otro = PorCuenta(o.De);
+            if (otro == null) { p.SendErrorMessage("El otro jugador se desconectó."); return; }
+
+            if (o.Tipo == "prestar")
+            {
+                if (!Cobrar(otro, o.Cant)) return;
+                datos.Deudas.Add(new Deuda { Prestamista = o.De, Deudor = yo, Capital = o.Cant, Desde = DateTime.UtcNow });
+                Abonar(yo, o.Cant);
+                otro.SendSuccessMessage($"{p.Name} aceptó tu préstamo.");
+                return;
+            }
+            if (datos.Duelos.Any(d => d.A == yo || d.B == yo || d.A == o.De || d.B == o.De))
+            { p.SendErrorMessage("Uno de los dos ya está en un duelo."); return; }
+            if (p.TPlayer.dead || otro.TPlayer.dead) { p.SendErrorMessage("Ambos deben estar vivos."); return; }
+            if (!Cobrar(otro, o.Cant)) return;
+            if (!Cobrar(p, o.Cant)) { Abonar(o.De, o.Cant); return; }
+            datos.Duelos.Add(new Duelo { A = o.De, B = yo, Apuesta = o.Cant });
+            Guardar();
+            TSPlayer.All.SendInfoMessage($"Duelo {otro.Name} vs {p.Name} por {Formato(o.Cant * 2)}. Activen PvP: el primero en morir pierde.");
+        }
+
+        long Debe(Deuda d) =>
+            (long)Math.Ceiling(d.Capital * (1 + cfg.InteresPorHora / 100 * (DateTime.UtcNow - d.Desde).TotalHours));
+
+        void Pagar(TSPlayer p, string cuenta, long c)
+        {
+            var d = datos.Deudas.FirstOrDefault(x => x.Deudor == p.Account.Name &&
+                x.Prestamista.Equals(cuenta, StringComparison.OrdinalIgnoreCase));
+            if (d == null) { p.SendErrorMessage("No le debes nada a esa cuenta."); return; }
+            long total = Debe(d);
+            c = Math.Min(c, total);
+            if (!Cobrar(p, c)) return;
+            d.Capital = total - c;
+            d.Desde = DateTime.UtcNow;
+            if (d.Capital <= 0) datos.Deudas.Remove(d);
+            Abonar(d.Prestamista, c);
+            p.SendSuccessMessage($"Pagaste {Formato(c)}. Resta {Formato(total - c)}.");
+        }
+
+        void Comando(CommandArgs a)
+        {
+            var p = a.Player;
+            var x = a.Parameters;
+            string sub = x.Count > 0 ? x[0].ToLower() : "info";
+
+            if (sub == "auditoria")
+            {
+                if (!p.HasPermission(cfg.Permiso + ".admin")) { p.SendErrorMessage("Sin permiso."); return; }
+                if (auditoria.Count == 0) p.SendInfoMessage("Sin alertas.");
+                foreach (var l in auditoria.TakeLast(10)) p.SendInfoMessage(l);
+                return;
+            }
+            if (!p.RealPlayer || !p.IsLoggedIn) { p.SendErrorMessage("Inicia sesión dentro del juego."); return; }
+
+            // Disponibles sin el permiso
+            if (sub == "aceptar") { Aceptar(p); return; }
+            if (sub == "deudas")
+            {
+                var mias = datos.Deudas.Where(d => d.Deudor == p.Account.Name || d.Prestamista == p.Account.Name).ToList();
+                if (mias.Count == 0) p.SendInfoMessage("Sin deudas.");
+                foreach (var d in mias) p.SendInfoMessage($"{d.Deudor} debe {Formato(Debe(d))} a {d.Prestamista}");
+                return;
+            }
+            if (sub == "pagar")
+            {
+                if (x.Count == 3 && Cantidad(x[2], out long abono)) Pagar(p, x[1], abono);
+                else p.SendErrorMessage("/gw pagar <cuenta> <cantidad>");
+                return;
+            }
+            if (!p.HasPermission(cfg.Permiso)) { p.SendErrorMessage($"Necesitas el permiso {cfg.Permiso}."); return; }
+
+            switch (sub)
+            {
+                case "info":
+                    long r = Riqueza(p);
+                    int n = NivelDe(p, r);
+                    p.SendInfoMessage($"Riqueza: {Formato(r)} | Nivel: {(n == 0 ? "ninguno" : cfg.Niveles[n - 1].Nombre)}");
+                    p.SendInfoMessage("Usa /gw ayuda para ver los poderes.");
+                    break;
+                case "top":
+                    int puesto = 1;
+                    foreach (var j in Conectados().Where(q => q.IsLoggedIn && q.HasPermission(cfg.Permiso))
+                                 .OrderByDescending(Riqueza).Take(5))
+                        p.SendInfoMessage($"{puesto++}. {j.Name}: {Formato(Riqueza(j))}");
+                    break;
+                case "comida":
+                    if (Usar(p, "comida", 1)) p.SetBuff(206, 36000, true);
+                    break;
+                case "vida":
+                    usosVida.TryGetValue(p.Account.Name, out int usos);
+                    if (Usar(p, "vida", 1, 1 << Math.Min(usos, 10)))
+                    {
+                        usosVida[p.Account.Name] = usos + 1;
+                        p.SetBuff(113, 18000, true);
+                        p.Heal(100);
+                    }
+                    break;
+                case "subasta":
+                    if (Usar(p, "subasta", 2))
+                        p.SetBuff(cfg.BuffsSubasta[azar.Next(cfg.BuffsSubasta.Length)], 18000, true);
+                    break;
+                case "lluvia":
+                    if (!Usar(p, "lluvia", 1)) break;
+                    int dano = Potencia(p, 40);
+                    for (int i = 0; i < Main.maxNPCs; i++)
+                    {
+                        var npc = Main.npc[i];
+                        if (Enemigo(npc) && Math.Abs(npc.Center.X - p.X) < 800 && Math.Abs(npc.Center.Y - p.Y) < 600)
+                            Golpear(p, i, dano);
+                    }
+                    for (int i = -6; i <= 6; i++)   // 158-161: monedas del Coin Gun
+                        Proyectil(p, p.X + i * 40, p.Y - 320, 8f, 158 + azar.Next(4), 0);
+                    break;
+                case "midas":
+                    if (Usar(p, "midas", 3))
+                    {
+                        midas[p.Account.Name] = DateTime.UtcNow.AddSeconds(60);
+                        p.SendSuccessMessage("Tu próximo golpe lleva la Mano de Midas (60 s).");
+                    }
+                    break;
+                case "impuesto":
+                    if (!Usar(p, "impuesto", 4)) break;
+                    impuesto[p.Account.Name] = DateTime.UtcNow.AddSeconds(30);
+                    foreach (var j in Conectados())
+                        if (j.Index != p.Index && j.TPlayer.hostile && p.TPlayer.hostile
+                            && (p.TPlayer.team == 0 || j.TPlayer.team != p.TPlayer.team)
+                            && Math.Abs(j.X - p.X) < 640 && Math.Abs(j.Y - p.Y) < 480)
+                            j.SetBuff(32, 1800, true);   // Slow
+                    p.SendSuccessMessage("Impuesto activo: te curas al golpear enemigos (30 s).");
+                    break;
+                case "golem":
+                    if (!Usar(p, "golem", 3)) break;
+                    // Diamante: Terraprisma (946/322). Si no: Baby Slime (266/64)
+                    bool top = NivelDe(p, Riqueza(p)) >= 5;
+                    p.SetBuff(top ? 322 : 64, 36000, true);
+                    Proyectil(p, p.X, p.Y - 48, 0f, top ? 946 : 266, Potencia(p, 15));
+                    break;
+                case "decreto":
+                    Decreto(p, x.Count > 1 ? x[1].ToLower() : "");
+                    break;
+                case "tesoro":
+                    if (x.Count != 2 || !Cantidad(x[1], out long oculto)) { p.SendErrorMessage("/gw tesoro <cantidad>"); break; }
+                    int tx = p.TileX, ty = p.TileY + 3;
+                    if (tx < 1 || ty < 1 || tx >= Main.maxTilesX || ty >= Main.maxTilesY
+                        || !Main.tile[tx, ty].active()) { p.SendErrorMessage("Párate sobre un bloque sólido."); break; }
+                    if (datos.Tesoros.Any(t => t.X == tx && t.Y == ty)) { p.SendErrorMessage("Ya hay un tesoro ahí."); break; }
+                    if (!Cobrar(p, oculto)) break;
+                    datos.Tesoros.Add(new Tesoro { X = tx, Y = ty, Cantidad = oculto });
+                    Guardar();
+                    TSPlayer.All.SendInfoMessage($"{p.Name} enterró un tesoro de {Formato(oculto)}.");
+                    break;
+                case "prestar":
+                case "duelo":
+                case "recompensa":
+                    if (x.Count != 3 || !Cantidad(x[2], out long monto)) { p.SendErrorMessage($"/gw {sub} <jugador> <cantidad>"); break; }
+                    var otro = Objetivo(p, x[1]);
+                    if (otro == null) break;
+                    if (sub == "recompensa")
+                    {
+                        if (!Cobrar(p, monto)) break;
+                        datos.Recompensas.TryGetValue(otro.Account.Name, out long previa);
+                        datos.Recompensas[otro.Account.Name] = previa + monto;
+                        Guardar();
+                        TSPlayer.All.SendInfoMessage($"Recompensa por {otro.Name}: {Formato(previa + monto)} (PvP).");
+                        break;
+                    }
+                    ofertas[otro.Account.Name] = (sub, p.Account.Name, monto, DateTime.UtcNow.AddSeconds(60));
+                    otro.SendInfoMessage(sub == "duelo"
+                        ? $"{p.Name} te reta a duelo por {Formato(monto)} cada uno. /gw aceptar"
+                        : $"{p.Name} te presta {Formato(monto)} al {cfg.InteresPorHora}% por hora. /gw aceptar");
+                    p.SendSuccessMessage("Oferta enviada (60 s).");
+                    break;
+                case "donar":
+                    if (x.Count != 2 || !Cantidad(x[1], out long don)) { p.SendErrorMessage("/gw donar <cantidad>"); break; }
+                    if (!Cobrar(p, don)) break;
+                    datos.Donado += don;
+                    if (datos.Donado >= cfg.MetaDonaciones)
+                    {
+                        datos.Donado = 0;
+                        foreach (var j in Conectados())
+                            foreach (int b in new[] { 2, 5, 3, 257 }) j.SetBuff(b, 36000, true);
+                        TSPlayer.All.SendSuccessMessage("¡Meta de donaciones! Bendición para todo el servidor.");
+                    }
+                    else TSPlayer.All.SendInfoMessage($"{p.Name} donó {Formato(don)}: {Formato(datos.Donado)} / {Formato(cfg.MetaDonaciones)}");
+                    Guardar();
+                    break;
+                default:
+                    p.SendInfoMessage("Poderes: comida, vida, subasta, lluvia, midas, golem, impuesto, decreto <tipo>");
+                    p.SendInfoMessage("Social: top, donar, tesoro, recompensa, duelo, prestar, aceptar, pagar, deudas");
+                    p.SendInfoMessage("Cantidades: 5 = 5 oro, 2pt = platino, 50pl = plata, 30c = cobre");
+                    break;
+            }
+        }
+    }
+}
